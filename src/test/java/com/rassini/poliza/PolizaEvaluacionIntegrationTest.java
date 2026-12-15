@@ -59,7 +59,7 @@ class PolizaEvaluacionIntegrationTest {
         assertNotNull(reqId);
         assertEquals("REQ-2026-0001", detalle.getRequisicion().getFolio());
         assertTrue("SYNCED".equals(detalle.getRequisicion().getWorkflowSyncStatus())
-                || "PENDING_SYNC".equals(detalle.getRequisicion().getWorkflowSyncStatus()));
+                || "PENDING_OUTBOX".equals(detalle.getRequisicion().getWorkflowSyncStatus()));
 
         // 3. Extraer datos de cotización PDF mediante el servicio de IA (probando con cotización Solcomp y Eclipse)
         ExtraccionDocumentoIADTO extSolcomp = service.extraerDatosPdf(new byte[0], "040926 - Solcomp - Propuesta Final SDWAN Rassini CATO  V3.pdf", "COTIZACION");

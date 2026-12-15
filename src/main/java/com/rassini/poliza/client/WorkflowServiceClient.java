@@ -8,9 +8,13 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 import org.springframework.http.MediaType;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.client.OAuth2AuthorizeRequest;
 import org.springframework.security.oauth2.client.OAuth2AuthorizedClient;
 import org.springframework.security.oauth2.client.OAuth2AuthorizedClientManager;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
@@ -33,7 +37,49 @@ public class WorkflowServiceClient {
     private final ObjectMapper objectMapper;
     private final Optional<OAuth2AuthorizedClientManager> authorizedClientManager;
 
-    private void applyServiceAuthHeaders(org.springframework.http.HttpHeaders headers) {
+    /**
+     * Extrae el token OAuth2 RS256 del usuario humano autenticado en SecurityContextHolder.
+     */
+    private Optional<String> resolveHumanBearerToken() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth instanceof JwtAuthenticationToken jwtAuth
+                && jwtAuth.isAuthenticated()
+                && jwtAuth.getToken() != null
+                && jwtAuth.getToken().getTokenValue() != null
+                && !jwtAuth.getToken().getTokenValue().isBlank()) {
+            return Optional.of(jwtAuth.getToken().getTokenValue());
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Operaciones estrictamente humanas (completar tareas, bandeja personal):
+     * propaga el JWT OAuth2 RS256 del usuario y NUNCA hace fallback a client_credentials.
+     */
+    void applyHumanUserAuthHeaders(org.springframework.http.HttpHeaders headers) {
+        String userJwt = resolveHumanBearerToken()
+                .orElseThrow(() -> new AccessDeniedException(
+                        "Se requiere un JWT OAuth2 de usuario humano autenticado para ejecutar esta operación en ms-workflow"));
+        headers.setBearerAuth(userJwt);
+    }
+
+    /**
+     * Operaciones que pueden ejecutarse con usuario humano (propagando su JWT) o en segundo plano técnico
+     * (por ejemplo OutboxProcessorScheduler usando client_credentials iam-workflow).
+     */
+    void applyHumanOrTechnicalAuthHeaders(org.springframework.http.HttpHeaders headers) {
+        Optional<String> userJwt = resolveHumanBearerToken();
+        if (userJwt.isPresent()) {
+            headers.setBearerAuth(userJwt.get());
+            return;
+        }
+        applyTechnicalServiceAuthHeaders(headers);
+    }
+
+    /**
+     * Operaciones estrictamente técnicas S2S (client_credentials iam-workflow).
+     */
+    void applyTechnicalServiceAuthHeaders(org.springframework.http.HttpHeaders headers) {
         if (authorizedClientManager.isPresent()) {
             try {
                 OAuth2AuthorizeRequest authorizeRequest = OAuth2AuthorizeRequest
@@ -73,10 +119,7 @@ public class WorkflowServiceClient {
 
         String resp = workflowRestClient.post()
                 .uri("/api/v1/workflows/instances")
-                .headers(this::applyServiceAuthHeaders)
-                .header("X-Acting-User", actingUser != null ? actingUser : "solicitante")
-                .header("X-Acting-Roles", "ROLE_SOLICITANTE")
-                .header("X-Cost-Center", costCenterCode != null ? costCenterCode : "9079")
+                .headers(this::applyHumanOrTechnicalAuthHeaders)
                 .header(CorrelationIdFilter.CORRELATION_ID_HEADER, currentCorrelationId())
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(payload)
@@ -102,9 +145,7 @@ public class WorkflowServiceClient {
 
         String resp = workflowRestClient.post()
                 .uri("/api/v1/workflows/tasks/{id}/complete", taskId)
-                .headers(this::applyServiceAuthHeaders)
-                .header("X-Acting-User", actingUser != null ? actingUser : "solicitante")
-                .header("X-Acting-Roles", actingRoles != null ? actingRoles : "ROLE_SOLICITANTE,ROLE_ADMIN")
+                .headers(this::applyHumanUserAuthHeaders)
                 .header(CorrelationIdFilter.CORRELATION_ID_HEADER, currentCorrelationId())
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(payload)
@@ -117,7 +158,7 @@ public class WorkflowServiceClient {
     public Map<String, Object> getInstance(String processInstanceId) {
         String resp = workflowRestClient.get()
                 .uri("/api/v1/workflows/instances/{id}", processInstanceId)
-                .headers(this::applyServiceAuthHeaders)
+                .headers(this::applyHumanOrTechnicalAuthHeaders)
                 .header(CorrelationIdFilter.CORRELATION_ID_HEADER, currentCorrelationId())
                 .retrieve()
                 .body(String.class);
@@ -127,7 +168,7 @@ public class WorkflowServiceClient {
     public List<Map<String, Object>> getInstanceHistory(String processInstanceId) {
         String resp = workflowRestClient.get()
                 .uri("/api/v1/workflows/instances/{id}/history", processInstanceId)
-                .headers(this::applyServiceAuthHeaders)
+                .headers(this::applyHumanOrTechnicalAuthHeaders)
                 .header(CorrelationIdFilter.CORRELATION_ID_HEADER, currentCorrelationId())
                 .retrieve()
                 .body(String.class);
@@ -145,9 +186,7 @@ public class WorkflowServiceClient {
                         .queryParam("applicationCode", properties.getWorkflow().getApplicationCode())
                         .queryParamIfPresent("costCenterCode", java.util.Optional.ofNullable(costCenterCode))
                         .build())
-                .headers(this::applyServiceAuthHeaders)
-                .header("X-Acting-User", username)
-                .header("X-Acting-Roles", rolesHeader)
+                .headers(this::applyHumanUserAuthHeaders)
                 .header(CorrelationIdFilter.CORRELATION_ID_HEADER, currentCorrelationId())
                 .retrieve()
                 .body(String.class);
@@ -161,7 +200,7 @@ public class WorkflowServiceClient {
     public byte[] getInstanceDiagram(String processInstanceId) {
         return workflowRestClient.get()
                 .uri("/api/v1/workflows/instances/{id}/diagram", processInstanceId)
-                .headers(this::applyServiceAuthHeaders)
+                .headers(this::applyHumanOrTechnicalAuthHeaders)
                 .header(CorrelationIdFilter.CORRELATION_ID_HEADER, currentCorrelationId())
                 .retrieve()
                 .body(byte[].class);

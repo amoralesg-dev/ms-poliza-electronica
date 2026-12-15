@@ -118,7 +118,6 @@
 
     <build>
         <finalName>ms-poliza-electronica</finalName>
-        <directory>${java.io.tmpdir}/rassini-build/ms-poliza-electronica</directory>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

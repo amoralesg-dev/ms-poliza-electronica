@@ -1,5 +1,54 @@
+# Build / Compiled outputs
 target/
+build/
+out/
+*.class
+*.jar
+*.war
+*.ear
+*.zip
+*.tar.gz
+!mvn/wrapper/maven-wrapper.jar
+!.mvn/wrapper/maven-wrapper.jar
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+!.env.template
+.vscode/.env.local
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+
+# Logs, Temp & Caches
 logs/
-.idea/
-*.iml
 *.log
+*.tmp
+*.temp
+.cache/
+
+# IDEs & Editors
+.idea/
+*.iws
+*.iml
+*.ipr
+.classpath
+.project
+.settings/
+.vscode/
+
+# Databases, Dumps & Backups
+*.db
+*.sqlite
+*.dump
+*.bak
+backups/
+dumps/
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store
