@@ -27,6 +27,8 @@ spring:
 server:
   address: 0.0.0.0
   port: ${APP_PORT:8084}
+  servlet:
+    context-path: /ms-poliza-electronica
   error:
     include-message: always
     include-binding-errors: always
@@ -39,7 +41,7 @@ app:
       audience: ${IAM_JWT_AUDIENCE:}
       default-role: ${IAM_DEFAULT_ROLE:ROLE_SOLICITANTE}
   workflow:
-    base-url: ${WORKFLOW_BASE_URL:http://localhost:8085}
+    base-url: ${WORKFLOW_BASE_URL:http://localhost:8085/ms-workflow}
     application-code: POLIZA_ELECTRONICA
     process-definition-key: EVALUACION_PROVEEDORES
     service-api-key: ${WORKFLOW_SERVICE_API_KEY:RASSINI_WORKFLOW_INTERNAL_KEY_2026}
@@ -52,8 +54,14 @@ app:
     timeout-ms: ${OPENAI_TIMEOUT_MS:20000}
   storage:
     documents-path: ${POLIZA_DOCS_PATH:./storage/documentos}
+  graphite:
+    base-url: ${GRAPHITE_BASE_URL:http://localhost:8081/graphite-client}
+    api-key: ${GRAPHITE_INTERNAL_API_KEY:}
 
 logging:
+  pattern:
+    console: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %5p ${PID:- } --- [${spring.application.name}] [%t] [correlationId=%X{correlationId:-N/A}] %-40.40logger{39} : %m%n"
+    file: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %5p ${PID:- } --- [${spring.application.name}] [%t] [correlationId=%X{correlationId:-N/A}] %-40.40logger{39} : %m%n"
   file:
     name: logs/ms-poliza-electronica.log
   logback:

@@ -106,16 +106,18 @@ public class WorkflowServiceClient {
                                                     String idempotencyKey,
                                                     String actingUser,
                                                     Map<String, Object> variables) {
-        Map<String, Object> payload = Map.of(
-                "applicationCode", properties.getWorkflow().getApplicationCode(),
-                "processDefinitionKey", properties.getWorkflow().getProcessDefinitionKey(),
-                "businessKey", businessKey,
-                "businessEntityType", "REQUISICION",
-                "businessEntityId", businessEntityId,
-                "idempotencyKey", idempotencyKey,
-                "costCenterCode", costCenterCode,
-                "variables", variables != null ? variables : Map.of()
-        );
+        Map<String, Object> payload = new java.util.LinkedHashMap<>();
+        payload.put("applicationCode", properties.getWorkflow().getApplicationCode());
+        payload.put("processDefinitionKey", properties.getWorkflow().getProcessDefinitionKey());
+        payload.put("businessKey", businessKey);
+        payload.put("businessEntityType", "REQUISICION");
+        payload.put("businessEntityId", businessEntityId);
+        payload.put("idempotencyKey", idempotencyKey);
+        payload.put("costCenterCode", costCenterCode);
+        if (actingUser != null && !actingUser.isBlank()) {
+            payload.put("requestedBy", actingUser.trim());
+        }
+        payload.put("variables", variables != null ? variables : Map.of());
 
         String resp = workflowRestClient.post()
                 .uri("/api/v1/workflows/instances")

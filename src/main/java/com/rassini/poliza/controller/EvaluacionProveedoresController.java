@@ -1,8 +1,10 @@
 package com.rassini.poliza.controller;
 
+import com.rassini.poliza.client.GraphiteSuppliersClient;
 import com.rassini.poliza.client.WorkflowServiceClient;
 import com.rassini.poliza.dto.*;
 import com.rassini.poliza.entity.CentroCosto;
+import com.rassini.poliza.entity.ExpedienteDocumento;
 import com.rassini.poliza.entity.OutboxEvent;
 import com.rassini.poliza.entity.PartidaPresupuestal;
 import com.rassini.poliza.entity.ProveedorPotencial;
@@ -38,6 +40,7 @@ public class EvaluacionProveedoresController {
 
     private final EvaluacionProveedoresService service;
     private final WorkflowServiceClient workflowClient;
+    private final GraphiteSuppliersClient graphiteSuppliersClient;
 
     @Operation(summary = "Listar Centros de Costo activos")
     @GetMapping("/catalogos/centros-costo")
@@ -54,11 +57,38 @@ public class EvaluacionProveedoresController {
         return ResponseEntity.ok(service.listarPartidasPresupuestales(centroCostoClave));
     }
 
+    @Operation(summary = "Consultar catálogo maestro de proveedores sincronizados desde graphite-client (solo lectura)")
+    @GetMapping("/catalogos/proveedores-graphite")
+    @PreAuthorize("hasAnyAuthority('POLIZA_EV_PROVEEDORES_IDENTIFICAR','POLIZA_CATALOGOS_ADMIN','POLIZA_ACCESS')")
+    public ResponseEntity<Map<String, Object>> buscarProveedoresGraphite(
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) String businessUnitCode,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "20") int size) {
+        return ResponseEntity.ok(graphiteSuppliersClient.searchSuppliers(q, businessUnitCode, page, size));
+    }
+
+    @Operation(summary = "Consultar detalle de un proveedor maestro en graphite-client por ID")
+    @GetMapping("/catalogos/proveedores-graphite/{id}")
+    @PreAuthorize("hasAnyAuthority('POLIZA_EV_PROVEEDORES_IDENTIFICAR','POLIZA_CATALOGOS_ADMIN','POLIZA_ACCESS')")
+    public ResponseEntity<Map<String, Object>> obtenerProveedorGraphite(@PathVariable Long id) {
+        return ResponseEntity.ok(graphiteSuppliersClient.getSupplierById(id));
+    }
+
     @Operation(summary = "Listar Proveedores Potenciales")
     @GetMapping("/catalogos/proveedores-potenciales")
     @PreAuthorize("hasAnyAuthority('POLIZA_EV_PROVEEDORES_IDENTIFICAR','POLIZA_CATALOGOS_ADMIN','POLIZA_ACCESS')")
     public ResponseEntity<List<ProveedorPotencial>> listarProveedores() {
         return ResponseEntity.ok(service.listarProveedoresPotenciales());
+    }
+
+    @Operation(summary = "Registrar Proveedor Potencial (con referencias opcionales a Graphite/QAD sin duplicar catálogo)")
+    @PostMapping("/catalogos/proveedores-potenciales")
+    @PreAuthorize("hasAnyAuthority('POLIZA_EV_PROVEEDORES_IDENTIFICAR','POLIZA_CATALOGOS_ADMIN')")
+    public ResponseEntity<ProveedorPotencial> registrarProveedor(
+            @Valid @RequestBody CrearProveedorPotencialRequest request) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(service.registrarProveedorPotencial(request));
     }
 
     @Operation(summary = "Listar ejemplos de cotizaciones PDF reales disponibles en el workspace")
@@ -74,11 +104,14 @@ public class EvaluacionProveedoresController {
         ));
     }
 
-    @Operation(summary = "Listar todas las requisiciones de evaluación de proveedores")
+    @Operation(summary = "Listar requisiciones de evaluación de proveedores filtradas por alcance RBAC y criterios opcionales")
     @GetMapping("/requisiciones")
     @PreAuthorize("hasAnyAuthority('POLIZA_EV_REQUISICION_VER_PROPIAS','POLIZA_EV_REQUISICION_VER_CC','POLIZA_EV_REQUISICION_VER_TODAS')")
-    public ResponseEntity<List<RequisicionEvaluacion>> listarRequisiciones() {
-        return ResponseEntity.ok(service.listarRequisiciones());
+    public ResponseEntity<List<RequisicionEvaluacion>> listarRequisiciones(
+            @RequestParam(required = false) String estatus,
+            @RequestParam(required = false) String centroCostoClave,
+            @RequestParam(required = false) String empresaCodigo) {
+        return ResponseEntity.ok(service.listarRequisiciones(estatus, centroCostoClave, empresaCodigo));
     }
 
     @Operation(summary = "Obtener detalle integral de una requisición (con cotizaciones, presupuesto, bitácora y estado de workflow)")
@@ -86,6 +119,40 @@ public class EvaluacionProveedoresController {
     @PreAuthorize("hasAnyAuthority('POLIZA_EV_REQUISICION_VER_PROPIAS','POLIZA_EV_REQUISICION_VER_CC','POLIZA_EV_REQUISICION_VER_TODAS')")
     public ResponseEntity<RequisicionDetalleResponse> obtenerDetalle(@PathVariable Long id) {
         return ResponseEntity.ok(service.obtenerDetalleRequisicion(id));
+    }
+
+    @Operation(summary = "Listar documentos del expediente electrónico (TR-03) de una requisición")
+    @GetMapping("/requisiciones/{id}/expediente")
+    @PreAuthorize("hasAnyAuthority('POLIZA_EV_REQUISICION_VER_PROPIAS','POLIZA_EV_REQUISICION_VER_CC','POLIZA_EV_REQUISICION_VER_TODAS')")
+    public ResponseEntity<List<ExpedienteDocumento>> listarExpediente(@PathVariable Long id) {
+        return ResponseEntity.ok(service.listarDocumentosExpediente(id));
+    }
+
+    @Operation(summary = "Registrar referencia documental en el expediente electrónico (TR-03) de una requisición")
+    @PostMapping("/requisiciones/{id}/expediente")
+    @PreAuthorize("hasAnyAuthority('POLIZA_EV_REQUISICION_CREAR','POLIZA_EV_COTIZACION_CARGAR')")
+    public ResponseEntity<ExpedienteDocumento> registrarDocumentoExpediente(
+            @PathVariable Long id,
+            @Valid @RequestBody RegistrarExpedienteDocumentoRequest request,
+            Authentication authentication) {
+        String user = authentication != null ? authentication.getName() : "system";
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(service.registrarDocumentoExpediente(id, request, user));
+    }
+
+    @Operation(summary = "Listar justificaciones autorizadas (contrato interno D1 -> D2 para GENERACION_OC)")
+    @GetMapping("/justificaciones")
+    @PreAuthorize("hasAnyAuthority('POLIZA_EV_REQUISICION_VER_PROPIAS','POLIZA_EV_REQUISICION_VER_CC','POLIZA_EV_REQUISICION_VER_TODAS','POLIZA_OC_RECIBIR_JUSTIFICACION','POLIZA_SERVICE_INTERNAL')")
+    public ResponseEntity<List<JustificacionAutorizadaDTO>> listarJustificaciones(
+            @RequestParam(required = false) String estado) {
+        return ResponseEntity.ok(service.listarJustificacionesAutorizadas(estado));
+    }
+
+    @Operation(summary = "Obtener justificación autorizada por ID de requisición (contrato interno D1 -> D2)")
+    @GetMapping("/justificaciones/{id}")
+    @PreAuthorize("hasAnyAuthority('POLIZA_EV_REQUISICION_VER_PROPIAS','POLIZA_EV_REQUISICION_VER_CC','POLIZA_EV_REQUISICION_VER_TODAS','POLIZA_OC_RECIBIR_JUSTIFICACION','POLIZA_SERVICE_INTERNAL')")
+    public ResponseEntity<JustificacionAutorizadaDTO> obtenerJustificacion(@PathVariable Long id) {
+        return ResponseEntity.ok(service.obtenerJustificacionAutorizada(id));
     }
 
     @Operation(summary = "Crear requisición (Identifica Necesidad + Define Alcance + Crea Requisición + Crea Registro en CC) e iniciar workflow BPMN")

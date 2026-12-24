@@ -26,6 +26,8 @@ public class CrearRequisicionRequest {
     @NotBlank(message = "El centro de costos es obligatorio")
     private String centroCostoClave;
 
+    private String empresaClave;
+
     private String moneda;
 
     private BigDecimal montoEstimado;

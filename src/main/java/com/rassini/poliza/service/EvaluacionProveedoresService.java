@@ -2,6 +2,7 @@ package com.rassini.poliza.service;
 
 import com.rassini.poliza.dto.*;
 import com.rassini.poliza.entity.CentroCosto;
+import com.rassini.poliza.entity.ExpedienteDocumento;
 import com.rassini.poliza.entity.OutboxEvent;
 import com.rassini.poliza.entity.PartidaPresupuestal;
 import com.rassini.poliza.entity.ProveedorPotencial;
@@ -17,9 +18,21 @@ public interface EvaluacionProveedoresService {
 
     List<ProveedorPotencial> listarProveedoresPotenciales();
 
+    ProveedorPotencial registrarProveedorPotencial(CrearProveedorPotencialRequest request);
+
     List<RequisicionEvaluacion> listarRequisiciones();
 
+    List<RequisicionEvaluacion> listarRequisiciones(String estatus, String centroCostoClave, String empresaCodigo);
+
     RequisicionDetalleResponse obtenerDetalleRequisicion(Long requisicionId);
+
+    List<ExpedienteDocumento> listarDocumentosExpediente(Long requisicionId);
+
+    ExpedienteDocumento registrarDocumentoExpediente(Long requisicionId, RegistrarExpedienteDocumentoRequest request, String username);
+
+    List<JustificacionAutorizadaDTO> listarJustificacionesAutorizadas(String estado);
+
+    JustificacionAutorizadaDTO obtenerJustificacionAutorizada(Long requisicionId);
 
     RequisicionDetalleResponse crearRequisicionEIniciarFlujo(CrearRequisicionRequest request, String username);
 

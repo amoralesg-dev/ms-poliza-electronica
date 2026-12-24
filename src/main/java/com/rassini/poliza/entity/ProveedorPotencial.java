@@ -42,6 +42,12 @@ public class ProveedorPotencial {
     @Column(name = "existe_en_graphite", nullable = false)
     private Boolean existeEnGraphite;
 
+    @Column(name = "supplier_code_ref", length = 60)
+    private String supplierCodeRef;
+
+    @Column(name = "erp_id_qad_ref", length = 60)
+    private String erpIdQadRef;
+
     @Column(name = "activo", nullable = false)
     private Boolean activo;
 }

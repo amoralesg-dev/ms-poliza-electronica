@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rassini.poliza.client.OpenAiDocumentExtractionService;
 import com.rassini.poliza.client.WorkflowServiceClient;
+import com.rassini.poliza.contrato.service.ContratoDocumentalService;
 import com.rassini.poliza.dto.*;
 import com.rassini.poliza.entity.*;
 import com.rassini.poliza.exception.BusinessException;
@@ -33,21 +34,110 @@ import java.util.*;
 public class EvaluacionProveedoresServiceImpl implements EvaluacionProveedoresService {
 
     private final CentroCostoRepository centroCostoRepository;
+    private final EmpresaRepository empresaRepository;
     private final PartidaPresupuestalRepository partidaRepository;
     private final ProveedorPotencialRepository proveedorRepository;
     private final RequisicionEvaluacionRepository requisicionRepository;
     private final CotizacionProveedorRepository cotizacionRepository;
     private final BitacoraAprobacionNegocioRepository bitacoraRepository;
+    private final ExpedienteDocumentoRepository expedienteDocumentoRepository;
     private final OutboxEventRepository outboxRepository;
     private final OpenAiDocumentExtractionService openAiService;
     private final WorkflowServiceClient workflowClient;
     private final JustificationPdfGeneratorService pdfGeneratorService;
+    private final ContratoDocumentalService contratoDocumentalService;
     private final ObjectMapper objectMapper;
 
     @Override
     @Transactional(readOnly = true)
     public List<CentroCosto> listarCentrosCosto() {
-        return centroCostoRepository.findByActivoTrueOrderByClaveAsc();
+        List<CentroCosto> activos = centroCostoRepository.findByActivoTrueOrderByClaveAsc();
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (hasGlobalCatalogScope(auth)) {
+            return activos;
+        }
+        if (auth != null && auth.getPrincipal() instanceof Jwt jwt) {
+            Set<String> allowedBus = extractAuthorizedBusinessUnits(jwt);
+            if (!allowedBus.isEmpty()) {
+                return activos.stream()
+                        .filter(cc -> cc.getEmpresaClave() != null
+                                && allowedBus.contains(cc.getEmpresaClave().trim().toUpperCase(Locale.ROOT)))
+                        .toList();
+            }
+        }
+        return activos;
+    }
+
+    private boolean hasGlobalCatalogScope(Authentication auth) {
+        if (auth == null || !auth.isAuthenticated()) {
+            return true;
+        }
+        if (hasAnyAuthority(auth, "POLIZA_EV_REQUISICION_VER_TODAS", "POLIZA_CATALOGOS_ADMIN", "POLIZA_ADMIN_APP")) {
+            return true;
+        }
+        if (auth.getPrincipal() instanceof Jwt jwt) {
+            return Boolean.TRUE.equals(jwt.getClaim("hasAllBusinessUnits"));
+        }
+        return false;
+    }
+
+    private Set<String> extractAuthorizedBusinessUnits(Jwt jwt) {
+        Set<String> allowed = new HashSet<>();
+        Object buClaim = jwt.getClaim("bu");
+        if (buClaim instanceof String s && !s.isBlank()) {
+            for (String part : s.split(",")) {
+                if (!part.isBlank()) {
+                    allowed.add(part.trim().toUpperCase(Locale.ROOT));
+                }
+            }
+        }
+        Object buList = jwt.getClaim("businessUnits");
+        if (buList instanceof Collection<?> col) {
+            for (Object item : col) {
+                if (item instanceof Map<?, ?> map && map.get("code") != null) {
+                    String code = String.valueOf(map.get("code")).trim();
+                    if (!code.isBlank()) {
+                        allowed.add(code.toUpperCase(Locale.ROOT));
+                    }
+                }
+            }
+        }
+        if (allowed.contains("0111")) {
+            allowed.add("CORP");
+            allowed.add("MANRASSI");
+        }
+        return allowed;
+    }
+
+    private boolean hasGlobalCreationScope(Authentication auth) {
+        if (auth == null || !auth.isAuthenticated()) {
+            return true;
+        }
+        if (hasAnyAuthority(auth, "POLIZA_ADMIN_APP")) {
+            return true;
+        }
+        if (auth.getPrincipal() instanceof Jwt jwt) {
+            return Boolean.TRUE.equals(jwt.getClaim("hasAllBusinessUnits"));
+        }
+        return false;
+    }
+
+    private void assertCanUseCentroCosto(CentroCosto cc) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (hasGlobalCreationScope(auth)) {
+            return;
+        }
+        if (auth != null && auth.getPrincipal() instanceof Jwt jwt) {
+            Set<String> allowedBus = extractAuthorizedBusinessUnits(jwt);
+            if (allowedBus.isEmpty()) {
+                throw new AccessDeniedException("El usuario no cuenta con unidades de negocio asignadas para crear requisiciones.");
+            }
+            String emp = cc.getEmpresaClave() != null ? cc.getEmpresaClave().trim().toUpperCase(Locale.ROOT) : "";
+            if (!allowedBus.contains(emp)) {
+                throw new AccessDeniedException("No tiene autorización para operar con el centro de costos "
+                        + cc.getClave() + " (empresa " + cc.getEmpresaClave() + ").");
+            }
+        }
     }
 
     @Override
@@ -66,12 +156,196 @@ public class EvaluacionProveedoresServiceImpl implements EvaluacionProveedoresSe
     }
 
     @Override
+    @Transactional
+    public ProveedorPotencial registrarProveedorPotencial(CrearProveedorPotencialRequest request) {
+        String codigo = request.getCodigoProveedor().trim().toUpperCase(Locale.ROOT);
+        if (proveedorRepository.existsByCodigoProveedorIgnoreCase(codigo)) {
+            throw new BusinessException("Ya existe un proveedor potencial con el código: " + codigo);
+        }
+        String supplierRef = request.getSupplierCodeRef() != null && !request.getSupplierCodeRef().isBlank()
+                ? request.getSupplierCodeRef().trim() : null;
+        ProveedorPotencial nuevo = ProveedorPotencial.builder()
+                .codigoProveedor(codigo)
+                .razonSocial(request.getRazonSocial().trim())
+                .rfc(request.getRfc() != null ? request.getRfc().trim().toUpperCase(Locale.ROOT) : null)
+                .contactoNombre(request.getContactoNombre() != null ? request.getContactoNombre().trim() : null)
+                .email(request.getEmail() != null ? request.getEmail().trim() : null)
+                .telefono(request.getTelefono() != null ? request.getTelefono().trim() : null)
+                .categoria(request.getCategoria() != null ? request.getCategoria().trim() : null)
+                .existeEnGraphite(request.getExisteEnGraphite() != null ? request.getExisteEnGraphite() : supplierRef != null)
+                .supplierCodeRef(supplierRef)
+                .erpIdQadRef(request.getErpIdQadRef() != null && !request.getErpIdQadRef().isBlank()
+                        ? request.getErpIdQadRef().trim() : null)
+                .activo(true)
+                .build();
+        return proveedorRepository.save(nuevo);
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public List<RequisicionEvaluacion> listarRequisiciones() {
+        return listarRequisiciones(null, null, null);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<RequisicionEvaluacion> listarRequisiciones(String estatus, String centroCostoClave, String empresaCodigo) {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         return requisicionRepository.findAllByOrderByCreatedAtDesc().stream()
                 .filter(req -> canAccessRequisicion(req, auth))
+                .filter(req -> estatus == null || estatus.isBlank()
+                        || (req.getEstatusGlobal() != null && req.getEstatusGlobal().equalsIgnoreCase(estatus.trim())))
+                .filter(req -> centroCostoClave == null || centroCostoClave.isBlank()
+                        || (req.getCentroCostoClave() != null && req.getCentroCostoClave().equalsIgnoreCase(centroCostoClave.trim())))
+                .filter(req -> empresaCodigo == null || empresaCodigo.isBlank()
+                        || (req.getEmpresaCodigo() != null && req.getEmpresaCodigo().equalsIgnoreCase(empresaCodigo.trim())))
                 .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<ExpedienteDocumento> listarDocumentosExpediente(Long requisicionId) {
+        RequisicionEvaluacion req = getRequisicionOrThrow(requisicionId);
+        assertCanAccessRequisicion(req);
+        return expedienteDocumentoRepository.findByRequisicionIdAndActivoTrueOrderByCreatedAtDesc(requisicionId);
+    }
+
+    @Override
+    @Transactional
+    public ExpedienteDocumento registrarDocumentoExpediente(Long requisicionId, RegistrarExpedienteDocumentoRequest request, String username) {
+        RequisicionEvaluacion req = getRequisicionOrThrow(requisicionId);
+        assertCanAccessRequisicion(req);
+        ExpedienteDocumento doc = ExpedienteDocumento.builder()
+                .requisicionId(req.getId())
+                .tipoDocumento(request.getTipoDocumento().trim().toUpperCase(Locale.ROOT))
+                .nombreArchivo(request.getNombreArchivo().trim())
+                .rutaAlmacenamiento(request.getRutaAlmacenamiento() != null ? request.getRutaAlmacenamiento().trim() : null)
+                .contentType(request.getContentType() != null ? request.getContentType().trim() : null)
+                .tamanoBytes(request.getTamanoBytes())
+                .sha256Hash(request.getSha256Hash() != null ? request.getSha256Hash().trim() : null)
+                .subidoPor(username != null && !username.isBlank() ? username : "system")
+                .observaciones(request.getObservaciones() != null ? request.getObservaciones().trim() : null)
+                .activo(true)
+                .createdAt(LocalDateTime.now())
+                .build();
+        return expedienteDocumentoRepository.save(doc);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<JustificacionAutorizadaDTO> listarJustificacionesAutorizadas(String estado) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        boolean canReadForOc = hasAnyAuthority(auth, "POLIZA_OC_RECIBIR_JUSTIFICACION", "POLIZA_SERVICE_INTERNAL");
+        return requisicionRepository.findAllByOrderByCreatedAtDesc().stream()
+                .filter(req -> canReadForOc || canAccessRequisicion(req, auth))
+                .filter(req -> estado == null || estado.isBlank()
+                        || (req.getJustificacionEstado() != null && req.getJustificacionEstado().equalsIgnoreCase(estado.trim()))
+                        || (req.getEstatusGlobal() != null && req.getEstatusGlobal().equalsIgnoreCase(estado.trim())))
+                .map(this::toJustificacionAutorizadaDto)
+                .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public JustificacionAutorizadaDTO obtenerJustificacionAutorizada(Long requisicionId) {
+        RequisicionEvaluacion req = getRequisicionOrThrow(requisicionId);
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        boolean canReadForOc = hasAnyAuthority(auth, "POLIZA_OC_RECIBIR_JUSTIFICACION", "POLIZA_SERVICE_INTERNAL");
+        if (!canReadForOc && !canAccessRequisicion(req, auth)) {
+            throw new AccessDeniedException("No tiene permisos para consultar esta justificación");
+        }
+        return toJustificacionAutorizadaDto(req);
+    }
+
+    private JustificacionAutorizadaDTO toJustificacionAutorizadaDto(RequisicionEvaluacion req) {
+        List<CotizacionProveedor> cotizaciones = cotizacionRepository.findByRequisicionIdOrderByIdAsc(req.getId());
+        CotizacionProveedor ganadora = cotizaciones.stream()
+                .filter(c -> Boolean.TRUE.equals(c.getSeleccionada()))
+                .findFirst()
+                .orElse(cotizaciones.isEmpty() ? null : cotizaciones.get(0));
+
+        JustificacionAutorizadaDTO.ProveedorSeleccionadoDTO proveedorDto = null;
+        if (ganadora != null) {
+            ProveedorPotencial prov = ganadora.getProveedorId() != null
+                    ? proveedorRepository.findById(ganadora.getProveedorId()).orElse(null)
+                    : null;
+            String supCode = prov != null && prov.getSupplierCodeRef() != null
+                    ? prov.getSupplierCodeRef() : req.getProveedorSeleccionadoCode();
+            String erpRef = prov != null && prov.getErpIdQadRef() != null
+                    ? prov.getErpIdQadRef() : req.getProveedorSeleccionadoErpId();
+            proveedorDto = JustificacionAutorizadaDTO.ProveedorSeleccionadoDTO.builder()
+                    .supplierCodeRef(supCode)
+                    .erpIdQadRef(erpRef)
+                    .rfc(prov != null ? prov.getRfc() : ganadora.getRfc())
+                    .razonSocial(prov != null ? prov.getRazonSocial() : ganadora.getProveedorNombre())
+                    .existeEnGraphite(prov != null ? Boolean.TRUE.equals(prov.getExisteEnGraphite())
+                            : (supCode != null && !supCode.isBlank()))
+                    .build();
+        }
+
+        PartidaPresupuestal partida = req.getPartidaPresupuestalId() != null
+                ? partidaRepository.findById(req.getPartidaPresupuestalId()).orElse(null)
+                : null;
+        BigDecimal importe = req.getMontoEvaluado() != null ? req.getMontoEvaluado() : req.getMontoEstimado();
+        List<JustificacionAutorizadaDTO.PartidaJustificacionDTO> partidas = partida != null
+                ? List.of(JustificacionAutorizadaDTO.PartidaJustificacionDTO.builder()
+                        .partidaPresupuestalId(partida.getId())
+                        .partidaPresupuestalClave(partida.getClavePartida())
+                        .descripcion(partida.getNombrePartida())
+                        .importe(importe)
+                        .build())
+                : List.of();
+
+        List<ExpedienteDocumento> docs = expedienteDocumentoRepository
+                .findByRequisicionIdAndActivoTrueOrderByCreatedAtDesc(req.getId());
+        ExpedienteDocumento docJustificacion = docs.stream()
+                .filter(d -> "JUSTIFICACION_PDF".equalsIgnoreCase(d.getTipoDocumento()))
+                .findFirst()
+                .orElse(docs.isEmpty() ? null : docs.get(0));
+
+        JustificacionAutorizadaDTO.DocumentoJustificacionDTO docDto = docJustificacion != null
+                ? JustificacionAutorizadaDTO.DocumentoJustificacionDTO.builder()
+                        .documentoId(docJustificacion.getId())
+                        .nombreArchivo(docJustificacion.getNombreArchivo())
+                        .contentType(docJustificacion.getContentType())
+                        .sha256Hash(docJustificacion.getSha256Hash())
+                        .build()
+                : null;
+
+        return JustificacionAutorizadaDTO.builder()
+                .justificacionId(req.getId())
+                .folioRequisicion(req.getFolio())
+                .estado(req.getJustificacionEstado() != null ? req.getJustificacionEstado() : req.getEstatusGlobal())
+                .empresaCodigo(req.getEmpresaCodigo())
+                .empresaNombre(req.getEmpresaNombre())
+                .centroCostoClave(req.getCentroCostoClave())
+                .proveedor(proveedorDto)
+                .partidas(partidas)
+                .importeTotal(importe)
+                .moneda(req.getMoneda())
+                .condicionesComerciales(req.getCondicionesComerciales())
+                .documentoJustificacion(docDto)
+                .workflowCorrelacion(JustificacionAutorizadaDTO.WorkflowCorrelacionDTO.builder()
+                        .applicationCode("POLIZA_ELECTRONICA")
+                        .evaluacionProcessInstanceId(req.getProcessInstanceId())
+                        .evaluacionBusinessKey(req.getWorkflowBusinessKey() != null ? req.getWorkflowBusinessKey() : req.getFolio())
+                        .build())
+                .build();
+    }
+
+    private boolean hasAnyAuthority(Authentication auth, String... expected) {
+        if (auth == null || !auth.isAuthenticated() || auth.getAuthorities() == null) {
+            return false;
+        }
+        Set<String> granted = auth.getAuthorities().stream()
+                .map(GrantedAuthority::getAuthority)
+                .collect(java.util.stream.Collectors.toSet());
+        for (String exp : expected) {
+            if (granted.contains(exp)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
@@ -114,22 +388,67 @@ public class EvaluacionProveedoresServiceImpl implements EvaluacionProveedoresSe
     public RequisicionDetalleResponse crearRequisicionEIniciarFlujo(CrearRequisicionRequest request, String username) {
         String folio = String.format("REQ-2026-%04d", requisicionRepository.count() + 1);
         boolean existeContrato = Boolean.TRUE.equals(request.getExisteContrato());
-        String moneda = (request.getMoneda() != null && !request.getMoneda().isBlank()) ? request.getMoneda().trim().toUpperCase() : "USD";
+        String moneda = (request.getMoneda() != null && !request.getMoneda().isBlank()) ? request.getMoneda().trim().toUpperCase() : "MXN";
+        String ccClave = request.getCentroCostoClave().trim();
+
+        CentroCosto centroCosto = centroCostoRepository.findByClave(ccClave)
+                .filter(cc -> Boolean.TRUE.equals(cc.getActivo()))
+                .orElseThrow(() -> new BusinessException("El centro de costos '" + ccClave + "' no existe o no está activo en el catálogo corporativo."));
+
+        assertCanUseCentroCosto(centroCosto);
+
+        String empresaCodigoFinal;
+        String empresaNombreFinal;
+        if (request.getEmpresaClave() != null && !request.getEmpresaClave().isBlank()) {
+            String empClaveReq = request.getEmpresaClave().trim();
+            Empresa empresa = empresaRepository.findByClaveIgnoreCase(empClaveReq)
+                    .filter(e -> Boolean.TRUE.equals(e.getActivo()))
+                    .orElseThrow(() -> new BusinessException(
+                            "La empresa '" + empClaveReq + "' no existe o no está activa en el catálogo corporativo."));
+
+            String ccEmp = centroCosto.getEmpresaClave() != null ? centroCosto.getEmpresaClave().trim() : "";
+            if (!ccEmp.equalsIgnoreCase(empresa.getClave().trim())) {
+                throw new BusinessException(
+                        "La combinación empresa '" + empresa.getClave() + "' con el centro de costos '" + ccClave
+                                + "' no cuenta con correspondencia confirmada en la matriz corporativa.");
+            }
+            empresaCodigoFinal = empresa.getClave();
+            empresaNombreFinal = empresa.getRazonSocial();
+        } else {
+            empresaCodigoFinal = centroCosto.getEmpresaClave();
+            empresaNombreFinal = empresaRepository.findByClaveIgnoreCase(empresaCodigoFinal)
+                    .map(Empresa::getRazonSocial)
+                    .orElse(empresaCodigoFinal);
+        }
+
+        if (centroCosto.getResponsableUsername() == null
+                || centroCosto.getResponsableUsername().isBlank()
+                || "SIN_ASIGNAR".equalsIgnoreCase(centroCosto.getResponsableUsername().trim())) {
+            throw new BusinessException("El centro de costos '" + ccClave
+                    + "' no tiene un responsable de autorización asignado. Solicite su asignación antes de crear la requisición.");
+        }
+
+        if (request.getMontoEstimado() == null || request.getMontoEstimado().compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException("El monto estimado debe ser mayor a cero.");
+        }
+        BigDecimal montoEstimadoNormalizado = request.getMontoEstimado().setScale(2, RoundingMode.HALF_UP);
 
         BigDecimal montoEvaluado = existeContrato && request.getContratoPrecio() != null
-                ? request.getContratoPrecio()
-                : request.getMontoEstimado();
+                ? request.getContratoPrecio().setScale(2, RoundingMode.HALF_UP)
+                : montoEstimadoNormalizado;
 
         RequisicionEvaluacion req = RequisicionEvaluacion.builder()
                 .folio(folio)
                 .solicitanteUsername(username != null && !username.isBlank() ? username : "salvador.cisneros")
-                .centroCostoClave(request.getCentroCostoClave().trim())
+                .empresaCodigo(empresaCodigoFinal)
+                .empresaNombre(empresaNombreFinal)
+                .centroCostoClave(ccClave)
                 .registroCcCreado(true)
                 .tituloNecesidad(request.getTituloNecesidad().trim())
                 .descripcionNecesidad(request.getDescripcionNecesidad().trim())
                 .alcanceTecnico(request.getAlcanceTecnico().trim())
                 .moneda(moneda)
-                .montoEstimado(request.getMontoEstimado())
+                .montoEstimado(montoEstimadoNormalizado)
                 .existeContrato(existeContrato)
                 .contratoNumero(request.getContratoNumero())
                 .contratoProveedorNombre(request.getContratoProveedorNombre())
@@ -138,7 +457,7 @@ public class EvaluacionProveedoresServiceImpl implements EvaluacionProveedoresSe
                 .contratoMontoIva(request.getContratoMontoIva())
                 .contratoDiasCredito(request.getContratoDiasCredito())
                 .contratoCondicionesComerciales(request.getContratoCondicionesComerciales())
-                .contratoFuenteExtraccion(existeContrato ? "OPENAI_STRUCTURED_PARSER" : null)
+                .contratoFuenteExtraccion(existeContrato ? "PENDING_EXTRACTION" : null)
                 .existenTresCotizaciones(false)
                 .proveedorSeleccionadoNombre(existeContrato ? request.getContratoProveedorNombre() : null)
                 .montoEvaluado(montoEvaluado)
@@ -191,7 +510,7 @@ public class EvaluacionProveedoresServiceImpl implements EvaluacionProveedoresSe
                 .condicionesComerciales(request.getCondicionesComerciales().trim())
                 .diasCredito(request.getDiasCredito())
                 .cumplimientoFiscalLegal(request.getCumplimientoFiscalLegal().trim())
-                .fuenteExtraccion(request.getFuenteExtraccion() != null ? request.getFuenteExtraccion() : "OPENAI_IA")
+                .fuenteExtraccion(request.getFuenteExtraccion() != null ? request.getFuenteExtraccion() : "MANUAL")
                 .seleccionada(false)
                 .createdAt(LocalDateTime.now())
                 .build();
@@ -350,6 +669,7 @@ public class EvaluacionProveedoresServiceImpl implements EvaluacionProveedoresSe
 
         RequisicionEvaluacion req = getRequisicionOrThrow(requisicionId);
         assertCanAccessRequisicion(req);
+        contratoDocumentalService.assertContratoValidadoParaContinuar(req);
 
         if (request.getCotizacionSeleccionadaId() != null && !Boolean.TRUE.equals(req.getExisteContrato())) {
             List<CotizacionProveedor> cotizaciones = cotizacionRepository.findByRequisicionIdOrderByIdAsc(requisicionId);
@@ -394,6 +714,14 @@ public class EvaluacionProveedoresServiceImpl implements EvaluacionProveedoresSe
         } else if (request.getPartidaPresupuestalId() != null) {
             partida = partidaRepository.findById(request.getPartidaPresupuestalId())
                     .orElseThrow(() -> new ResourceNotFoundException("Partida presupuestal no encontrada"));
+            String monedaReq = req.getMoneda() != null ? req.getMoneda().trim().toUpperCase(Locale.ROOT) : "";
+            String monedaPartida = partida.getMoneda() != null ? partida.getMoneda().trim().toUpperCase(Locale.ROOT) : "";
+            if (!monedaReq.isBlank() && !monedaPartida.isBlank() && !monedaReq.equals(monedaPartida)) {
+                throw new BusinessException(
+                        "La moneda de la partida presupuestal (" + monedaPartida
+                                + ") no coincide con la moneda de la requisición (" + monedaReq
+                                + "). No se permite comparar importes en monedas distintas sin una regla oficial de conversión.");
+            }
         }
 
         BigDecimal montoRequerido = req.getMontoEvaluado() != null ? req.getMontoEvaluado()
@@ -444,6 +772,7 @@ public class EvaluacionProveedoresServiceImpl implements EvaluacionProveedoresSe
 
         RequisicionEvaluacion req = getRequisicionOrThrow(requisicionId);
         assertCanAccessRequisicion(req);
+        contratoDocumentalService.assertContratoValidadoParaContinuar(req);
         if (username != null && username.equalsIgnoreCase(req.getSolicitanteUsername())) {
             throw new AccessDeniedException("El solicitante no puede autoaprobar o autorizar su propia requisición");
         }

@@ -30,6 +30,12 @@ public class RequisicionEvaluacion {
     @Column(name = "centro_costo_clave", nullable = false, length = 30)
     private String centroCostoClave;
 
+    @Column(name = "empresa_codigo", length = 30)
+    private String empresaCodigo;
+
+    @Column(name = "empresa_nombre", length = 150)
+    private String empresaNombre;
+
     @Column(name = "registro_cc_creado", nullable = false)
     private Boolean registroCcCreado;
 
@@ -89,6 +95,24 @@ public class RequisicionEvaluacion {
 
     @Column(name = "proveedor_seleccionado_nombre", length = 200)
     private String proveedorSeleccionadoNombre;
+
+    @Column(name = "proveedor_seleccionado_code", length = 60)
+    private String proveedorSeleccionadoCode;
+
+    @Column(name = "proveedor_seleccionado_erp_id", length = 60)
+    private String proveedorSeleccionadoErpId;
+
+    @Column(name = "condiciones_comerciales", length = 500)
+    private String condicionesComerciales;
+
+    @Column(name = "justificacion_estado", length = 30)
+    private String justificacionEstado;
+
+    @Column(name = "justificacion_documento_id")
+    private Long justificacionDocumentoId;
+
+    @Column(name = "workflow_business_key", length = 80)
+    private String workflowBusinessKey;
 
     @Column(name = "monto_evaluado", precision = 18, scale = 2)
     private BigDecimal montoEvaluado;
