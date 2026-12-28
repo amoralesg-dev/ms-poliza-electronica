@@ -50,6 +50,9 @@ public class SecurityConfig {
     @Value("#{'${cors.allowed-origins:http://localhost:4200,http://localhost:4206}'.split(',')}")
     private List<String> allowedOrigins;
 
+    @Value("${app.security.local-bypass-orden-compra:false}")
+    private boolean localBypassOrdenCompra;
+
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http, JwtDecoder jwtDecoder) throws Exception {
         http
@@ -67,6 +70,11 @@ public class SecurityConfig {
                                 "/actuator/prometheus")
                         .permitAll()
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/ordenes-compra")
+                        .access((authentication, context) -> new org.springframework.security.authorization.AuthorizationDecision(
+                                localBypassOrdenCompra || (authentication.get() != null
+                                        && authentication.get().isAuthenticated()
+                                        && !(authentication.get() instanceof org.springframework.security.authentication.AnonymousAuthenticationToken))))
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2
                         .jwt(jwt -> jwt

@@ -4,6 +4,7 @@ import com.rassini.poliza.security.CorrelationIdFilter;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -33,6 +34,12 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(OptimisticLockingFailureException.class)
     public ResponseEntity<ApiErrorResponse> handleConflict(OptimisticLockingFailureException ex, HttpServletRequest req) {
         return build(HttpStatus.CONFLICT, "Conflicto de concurrencia", "El registro fue actualizado por otro proceso", req.getRequestURI(), List.of());
+    }
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ApiErrorResponse> handleDataIntegrity(DataIntegrityViolationException ex, HttpServletRequest req) {
+        log.warn("Violación de integridad de datos en {}: {}", req.getRequestURI(), ex.getMostSpecificCause().getMessage());
+        return build(HttpStatus.CONFLICT, "Conflicto de integridad", "No se pudo guardar el registro por una restricción de datos (posible duplicado o referencia inválida)", req.getRequestURI(), List.of());
     }
 
     @ExceptionHandler(AccessDeniedException.class)

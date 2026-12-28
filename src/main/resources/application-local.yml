@@ -29,3 +29,7 @@ spring:
 
 cors:
   allowed-origins: "http://localhost:4200,http://localhost:4201,http://localhost:4205,http://localhost:4206"
+
+app:
+  security:
+    local-bypass-orden-compra: ${LOCAL_BYPASS_ORDEN_COMPRA:true}

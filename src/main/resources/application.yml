@@ -33,6 +33,7 @@ server:
 
 app:
   security:
+    local-bypass-orden-compra: false
     jwt:
       secret: ${IAM_JWT_SECRET:CHANGE_ME_DEV_SECRET_CHANGE_ME_DEV_SECRET_123456789}
       issuer: ${IAM_JWT_ISSUER:}
